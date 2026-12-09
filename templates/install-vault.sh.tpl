@@ -18,7 +18,7 @@ VAULT_GROUP="${vault_group_name}"
 PRODUCT="vault"
 VAULT_VERSION="${vault_version}"
 VERSION=$VAULT_VERSION
-REQUIRED_PACKAGES="unzip"
+REQUIRED_PACKAGES="unzip openssl"
 ADDITIONAL_PACKAGES="${additional_package_names}"
 AWS_REGION="${aws_region}"
 
@@ -262,6 +262,122 @@ function retrieve_certs_from_awssm {
 
 }
 
+# check_cert_algorithms logs the key algorithm, key size or curve, and signature algorithm of every
+# certificate in a PEM file, and counts each one below CNSA 1.0 in TLS_FINDINGS. Only public
+# certificate data is read.
+function check_cert_algorithms {
+  local PEM_PATH="$1"
+  local LABEL="$2"
+  local WORK_DIR CERT_FILE CERT_TEXT SUBJECT KEY_ALG KEY_BITS CURVE SIG_ALG
+  local CERT_COUNT=0
+
+  WORK_DIR=$(mktemp -d)
+  awk -v dir="$WORK_DIR" '/-----BEGIN CERTIFICATE-----/ { n++; p = 1 } p { print > (dir "/cert-" n ".pem") } /-----END CERTIFICATE-----/ { p = 0 }' "$PEM_PATH"
+
+  for CERT_FILE in "$WORK_DIR"/cert-*.pem; do
+    [[ -e "$CERT_FILE" ]] || continue
+    CERT_COUNT=$((CERT_COUNT + 1))
+    CERT_TEXT="$CERT_FILE.txt"
+
+    if ! openssl x509 -in "$CERT_FILE" -noout -text > "$CERT_TEXT" 2>/dev/null; then
+      log "WARNING" "$LABEL: certificate $CERT_COUNT could not be parsed by openssl."
+      TLS_FINDINGS=$((TLS_FINDINGS + 1))
+      continue
+    fi
+
+    SUBJECT=$(openssl x509 -in "$CERT_FILE" -noout -subject)
+    KEY_ALG=$(awk -F': ' '/Public Key Algorithm:/ && !f { print $2; f = 1 }' "$CERT_TEXT")
+    KEY_BITS=$(awk -F'[()]' '/Public-Key:/ && !f { split($2, a, " "); print a[1]; f = 1 }' "$CERT_TEXT")
+    CURVE=$(awk -F': ' '/ASN1 OID:/ && !f { print $2; f = 1 }' "$CERT_TEXT")
+    SIG_ALG=$(awk -F': ' '/Signature Algorithm:/ && !f { print $2; f = 1 }' "$CERT_TEXT")
+    log "INFO" "$LABEL: certificate $CERT_COUNT ($SUBJECT) key algorithm '$KEY_ALG', key size '$KEY_BITS', curve '$CURVE', signature algorithm '$SIG_ALG'."
+
+    case "$KEY_ALG" in
+      rsaEncryption|rsassaPss)
+        if [[ ! "$KEY_BITS" =~ ^[0-9]+$ ]] || (( KEY_BITS < 3072 )); then
+          log "WARNING" "$LABEL: certificate $CERT_COUNT uses an RSA key of $${KEY_BITS:-unknown} bits. CNSA 1.0 requires at least 3072 bits."
+          TLS_FINDINGS=$((TLS_FINDINGS + 1))
+        fi
+        ;;
+      id-ecPublicKey)
+        if [[ "$CURVE" != "secp384r1" && "$CURVE" != "secp521r1" ]]; then
+          log "WARNING" "$LABEL: certificate $CERT_COUNT uses EC curve '$CURVE'. CNSA 1.0 requires P-384 (secp384r1) or P-521 (secp521r1)."
+          TLS_FINDINGS=$((TLS_FINDINGS + 1))
+        fi
+        ;;
+      ED25519|ED448)
+        log "WARNING" "$LABEL: certificate $CERT_COUNT uses an $KEY_ALG key. The NSA post-quantum advisory lists EdDSA for removal."
+        TLS_FINDINGS=$((TLS_FINDINGS + 1))
+        ;;
+      *)
+        log "INFO" "$LABEL: certificate $CERT_COUNT key algorithm '$KEY_ALG' is not evaluated by this check."
+        ;;
+    esac
+
+    case "$${SIG_ALG,,}" in
+      *sha1*|*md5*)
+        log "WARNING" "$LABEL: certificate $CERT_COUNT is signed with '$SIG_ALG'. SHA-1 and MD5 signatures do not meet CNSA 1.0."
+        TLS_FINDINGS=$((TLS_FINDINGS + 1))
+        ;;
+    esac
+  done
+
+  if [[ "$CERT_COUNT" -eq 0 ]]; then
+    log "WARNING" "$LABEL: no PEM certificates found in '$PEM_PATH'."
+    TLS_FINDINGS=$((TLS_FINDINGS + 1))
+  fi
+
+  rm -rf "$WORK_DIR"
+}
+
+# check_key_matches_cert compares SHA-256 digests of the certificate's public key and the public key
+# derived from the private key. The private key itself is never printed.
+function check_key_matches_cert {
+  local CERT_PATH="$1"
+  local KEY_PATH="$2"
+  local CERT_PUB_DIGEST KEY_PUB_DIGEST
+
+  if ! CERT_PUB_DIGEST=$(openssl x509 -in "$CERT_PATH" -noout -pubkey 2>/dev/null | openssl sha256) ||
+    ! KEY_PUB_DIGEST=$(openssl pkey -in "$KEY_PATH" -passin pass: -pubout 2>/dev/null | openssl sha256); then
+    log "WARNING" "Unable to compare the TLS private key with the TLS certificate."
+    TLS_FINDINGS=$((TLS_FINDINGS + 1))
+  elif [[ "$CERT_PUB_DIGEST" != "$KEY_PUB_DIGEST" ]]; then
+    log "WARNING" "The TLS private key does not match the public key in the TLS certificate."
+    TLS_FINDINGS=$((TLS_FINDINGS + 1))
+  else
+    log "INFO" "The TLS private key matches the TLS certificate."
+  fi
+}
+
+# check_tls_material checks the TLS certificate, its chain and the CA bundle against CNSA 1.0 key and
+# signature requirements. Findings are logged as warnings, or stop the script before Vault starts when
+# vault_tls_enforce_strong_keys is true.
+function check_tls_material {
+  TLS_FINDINGS=0
+
+  if [[ -z "$(command -v openssl)" ]]; then
+    log "WARNING" "openssl is not installed. Unable to check TLS certificate algorithms."
+    TLS_FINDINGS=1
+  else
+    check_cert_algorithms "$VAULT_DIR_TLS/cert.pem" "TLS certificate"
+    check_key_matches_cert "$VAULT_DIR_TLS/cert.pem" "$VAULT_DIR_TLS/key.pem"
+%{ if sm_vault_tls_ca_bundle != "NONE" ~}
+    check_cert_algorithms "$VAULT_DIR_TLS/ca.pem" "CA bundle"
+%{ endif ~}
+  fi
+
+  if [[ "$TLS_FINDINGS" -eq 0 ]]; then
+    log "INFO" "TLS certificate checks passed."
+  else
+%{ if vault_tls_enforce_strong_keys ~}
+    log "ERROR" "TLS certificate checks found $TLS_FINDINGS issue(s) and vault_tls_enforce_strong_keys is true. Vault will not be started."
+    exit_script 8
+%{ else ~}
+    log "WARNING" "TLS certificate checks found $TLS_FINDINGS issue(s). Set vault_tls_enforce_strong_keys = true to stop startup on these findings."
+%{ endif ~}
+  fi
+}
+
 
 function fetch_vault_license {
   log "INFO" "Retrieving Vault license '${sm_vault_license_arn}' from Secrets Manager."
@@ -289,6 +405,12 @@ listener "tcp" {
 
   tls_require_and_verify_client_cert = ${vault_tls_require_and_verify_client_cert}
   tls_disable_client_certs           = ${vault_tls_disable_client_certs}
+%{ if vault_tls_min_version != "" ~}
+  tls_min_version                    = "${vault_tls_min_version}"
+%{ endif ~}
+%{ if vault_tls_cipher_suites != "" ~}
+  tls_cipher_suites                  = "${vault_tls_cipher_suites}"
+%{ endif ~}
 }
 
 storage "raft" {
@@ -420,6 +542,11 @@ export VAULT_ADDR=https://127.0.0.1:${vault_port_api}
 %{ if vault_fqdn != "" ~}
 export VAULT_TLS_SERVER_NAME="${vault_fqdn}"
 %{ endif ~}
+%{ if sm_vault_tls_ca_bundle != "NONE" ~}
+if [ -r "$VAULT_DIR_TLS/ca.pem" ]; then
+  export VAULT_CACERT="$VAULT_DIR_TLS/ca.pem"
+fi
+%{ endif ~}
 complete -C $VAULT_DIR_BIN/vault vault
 EOF
 }
@@ -512,6 +639,9 @@ main() {
   %{ if sm_vault_tls_ca_bundle != "NONE" ~}
   retrieve_certs_from_awssm "${sm_vault_tls_ca_bundle}" "$VAULT_DIR_TLS/ca.pem"
   %{ endif ~}
+
+  log "INFO" "Checking TLS certificate and key algorithms"
+  check_tls_material
 
   log "INFO" "Generating Vault server configuration file"
   generate_vault_config

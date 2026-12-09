@@ -34,6 +34,9 @@ locals {
     vault_telemetry_config                   = var.vault_telemetry_config == null ? {} : var.vault_telemetry_config,
     vault_tls_require_and_verify_client_cert = var.vault_tls_require_and_verify_client_cert,
     vault_tls_disable_client_certs           = var.vault_tls_disable_client_certs,
+    vault_tls_min_version                    = var.vault_tls_min_version == null ? "" : var.vault_tls_min_version,
+    vault_tls_cipher_suites                  = var.vault_tls_cipher_suites == null ? "" : join(",", var.vault_tls_cipher_suites),
+    vault_tls_enforce_strong_keys            = var.vault_tls_enforce_strong_keys,
     vault_seal_type                          = var.vault_seal_type,
     vault_seal_attributes                    = local.vault_seal_attributes,
     vault_raft_performance_multiplier        = var.vault_raft_performance_multiplier
