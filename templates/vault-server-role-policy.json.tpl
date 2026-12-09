@@ -46,7 +46,7 @@
         "kms:DescribeKey",
         "kms:GenerateRandom"
       ],
-      "Resource": "${vault_kms_key_arn.arn}"
+      "Resource": "${vault_kms_key_arn}"
     },
     %{ endif ~}
     %{ if vault_snapshots_bucket_arn != "" ~}
