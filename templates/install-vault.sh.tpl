@@ -1,5 +1,6 @@
 #! /bin/bash
-set -xeuo pipefail
+set -Eeuo pipefail
+trap 'log "ERROR" "Command failed at line $LINENO (exit $?)"' ERR
 
 LOGFILE="/var/log/vault-cloud-init.log"
 SYSTEMD_DIR="${systemd_dir}"
@@ -218,38 +219,32 @@ function install_vault_plugins {
 function retrieve_certs_from_awssm {
   local SECRET_ARN="$1"
   local DESTINATION_PATH="$2"
-  local SECRET_REGION=$AWS_REGION
-  local CERT_DATA
-  local DECODED_DATA
+  local RAW_PATH="$DESTINATION_PATH.raw"
 
   if [[ -z "$SECRET_ARN" ]]; then
     log "ERROR" "Secret ARN cannot be empty. Exiting."
     exit_script 5
-  elif [[ "$SECRET_ARN" == arn:aws*:secretsmanager:* ]]; then
-    log "INFO" "Retrieving value of secret '$SECRET_ARN' from AWS Secrets Manager."
-    CERT_DATA=$(aws secretsmanager get-secret-value --region $SECRET_REGION --secret-id $SECRET_ARN --query SecretString --output text)
-
-    # Check if CERT_DATA is base64 encoded by attempting to decode
-    if DECODED_DATA=$(echo "$CERT_DATA" | base64 -d 2>/dev/null); then
-      log "INFO" "Successfully decoded base64 encoded data. Writing to $DESTINATION_PATH."
-      echo "$DECODED_DATA" > $DESTINATION_PATH
-    else
-      log "WARNING" "Data does not appear to be base64 encoded. Writing as-is to $DESTINATION_PATH."
-      echo "$CERT_DATA" > $DESTINATION_PATH
-    fi
-  else
-    log "WARNING" "Did not detect AWS Secrets Manager secret ARN. Setting value of secret to what was passed in."
-    CERT_DATA="$SECRET_ARN"
-
-    # Check if CERT_DATA is base64 encoded by attempting to decode
-    if DECODED_DATA=$(echo "$CERT_DATA" | base64 -d 2>/dev/null); then
-      log "INFO" "Successfully decoded base64 encoded data. Writing to $DESTINATION_PATH."
-      echo "$DECODED_DATA" > $DESTINATION_PATH
-    else
-      log "INFO" "Data does not appear to be base64 encoded. Writing as-is to $DESTINATION_PATH."
-      echo "$CERT_DATA" > $DESTINATION_PATH
-    fi
+  elif [[ "$SECRET_ARN" != arn:aws*:secretsmanager:* ]]; then
+    log "ERROR" "Expected an AWS Secrets Manager ARN for $DESTINATION_PATH. Pass the ARN, not the secret value."
+    exit_script 5
   fi
+
+  log "INFO" "Retrieving value of secret '$SECRET_ARN' from AWS Secrets Manager."
+  # Stream the secret to a root-only file so its value never sits in a shell variable.
+  (
+    umask 077
+    aws secretsmanager get-secret-value --region "$AWS_REGION" --secret-id "$SECRET_ARN" \
+      --query SecretString --output text > "$RAW_PATH"
+
+    # Accept base64-encoded or plain PEM secrets
+    if base64 -d "$RAW_PATH" > "$DESTINATION_PATH" 2>/dev/null && grep -q -- "-----BEGIN " "$DESTINATION_PATH"; then
+      log "INFO" "Decoded base64-encoded secret into $DESTINATION_PATH."
+      rm -f "$RAW_PATH"
+    else
+      log "INFO" "Secret is not base64-encoded. Writing as-is to $DESTINATION_PATH."
+      mv -f "$RAW_PATH" "$DESTINATION_PATH"
+    fi
+  )
 	# Validate that the certificate file was created and is not empty
 	if [[ ! -s "$DESTINATION_PATH" ]]; then
 	  log "ERROR" "Certificate file '$DESTINATION_PATH' is empty or missing after retrieval. Aborting."
