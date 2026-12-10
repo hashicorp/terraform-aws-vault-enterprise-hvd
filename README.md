@@ -38,6 +38,64 @@ This module supports the following Linux distributions via the `ec2_os_distro` v
 
 This module supports both x86_64 (amd64) and ARM64 (aarch64) instances. The install script automatically detects the system architecture and downloads the appropriate Vault binary.
 
+## Cryptography and post-quantum readiness
+
+### Settings
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `vault_tls_min_version` | `null` (Vault's built-in default) | Minimum TLS version on the Vault API listener: `tls12` or `tls13` |
+| `vault_tls_cipher_suites` | `null` (Vault's built-in defaults) | TLS 1.2 cipher suites on the Vault API listener. No effect on TLS 1.3 |
+| `vault_tls_enforce_strong_keys` | `false` | Stop the startup script before Vault starts when the boot-time certificate check finds an issue, instead of logging a warning |
+
+With these variables unset, the rendered Vault configuration is unchanged.
+
+**Upgrading:** Existing instances keep running the startup script they booted with. The Auto Scaling group applies the new launch template only to instances it launches, so replace instances (for example with an instance refresh) to apply these settings and the certificate check. If you are upgrading from 0.3.0–0.5.0, those releases could write the Vault TLS private key to the boot logs and the EC2 console output; if that concerns you, consider replacing the Vault TLS certificate and key.
+
+### Recommended profiles
+
+- **CNSA 1.0 interim:** `vault_tls_min_version = "tls12"` and `vault_tls_cipher_suites = ["TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"]`.
+- **Post-quantum hybrid key exchange:** `vault_tls_min_version = "tls13"` and a `vault_version` from the table below. Hybrid key exchange is only available in TLS 1.3.
+
+### Vault versions
+
+First Vault Enterprise release in each line whose TLS stack offers each hybrid group, measured on 2026-12-08 with official `linux_arm64` builds. "Inferred" means the release was not tested and the result is inferred from the Go version it was built with.
+
+| Release line | First with `X25519MLKEM768` | First with `SecP384r1MLKEM1024` |
+| --- | --- | --- |
+| 1.19.x | 1.19.4 | 1.19.22 |
+| 1.20.x | 1.20.0 (inferred) | 1.20.16 |
+| 1.21.x | 1.21.0 (inferred) | 1.21.11 |
+| 2.x | 2.0.0 | 2.0.0 |
+
+FIPS 140-3 builds offer neither group (measured on 2.2.2 FIPS 140-3).
+
+### Certificates
+
+- Use a P-384 or RSA-3072 (or larger) key for both the leaf certificate and the CA, with SHA-384 signatures.
+- At boot, the startup script checks the TLS certificate, its chain and the CA bundle. It logs each certificate's key algorithm, key size or curve and signature algorithm, and checks that the private key matches the certificate. It reports RSA keys under 3072 bits, EC curves other than P-384 or P-521, Ed25519 or Ed448 keys, and SHA-1 or MD5 signatures. Only public certificate data is logged.
+- By default, findings are logged as warnings and Vault still starts. Set `vault_tls_enforce_strong_keys = true` to stop the startup script with exit code 8 before Vault starts.
+- Whenever a CA bundle is supplied (`sm_vault_tls_ca_bundle`), it is also set as `leader_ca_cert_file` for Raft auto-join and exported as `VAULT_CACERT` for the Vault CLI on each node.
+
+### What Terraform doesn't control
+
+- The TLS stack is part of the Vault binary. Which hybrid groups are offered depends on `vault_version`, not on this module.
+- The load balancer is a Network Load Balancer with TCP passthrough. TLS terminates on the Vault nodes, so the listener settings above apply end to end.
+- Clients must offer a hybrid group too. In testing, RHEL 9's default OpenSSL sent only an X25519 key share and connected with classic key exchange.
+
+### Secret handling
+
+- The module passes Secrets Manager ARNs to the instances, never secret values. Instance user data holds references only.
+- Secret inputs must be Secrets Manager secret ARNs. `terraform plan` rejects anything else; earlier releases used a non-ARN value as the secret itself, and that fallback is removed.
+- The startup script streams each secret straight to a file readable only by the Vault user. Secrets are never held in shell variables.
+- TLS secrets may be stored base64-encoded or as plain PEM.
+
+### Debugging the startup script
+
+- The startup script logs its progress to `/var/log/vault-cloud-init.log`.
+- Shell tracing (`set -x`) is off, so commands are no longer echoed to `/var/log/cloud-init-output.log` and the EC2 console output, and the startup output is less verbose than in earlier releases. Tracing would print values rendered into the script.
+- When a command fails, an error trap logs the line number and exit code. Find the failing command at that line of the rendered startup script.
+
 ## Deployment
 
 Upon first deployment, Vault servers will auto-join and form a fresh cluster. The cluster will be in an uninitialized, sealed state. An operator must then connect to the cluster to initialize Vault. If auto-unseal is used via AWS KMS, the Vault nodes will automatically unseal upon initialization. If the Shamir seal is used, the operator must manually unseal each node
@@ -74,6 +132,7 @@ Please note that there is no official Service Level Agreement (SLA) for support 
 
 | Name | Version |
 |------|---------|
+| <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.9 |
 | <a name="requirement_aws"></a> [aws](#requirement\_aws) | >= 5.0 |
 
 ## Providers
@@ -137,7 +196,6 @@ Please note that there is no official Service Level Agreement (SLA) for support 
 | <a name="input_sm_vault_tls_cert_arn"></a> [sm\_vault\_tls\_cert\_arn](#input\_sm\_vault\_tls\_cert\_arn) | (required) The ARN of the signed TLS certificate secret in AWS Secrets Manager. Must be a Secrets Manager secret ARN (`arn:<partition>:secretsmanager:<region>:<account-id>:secret:<name>`). The secret may be stored base64-encoded or as plain PEM. Secret type should be plaintext. | `string` | n/a | yes |
 | <a name="input_sm_vault_tls_cert_key_arn"></a> [sm\_vault\_tls\_cert\_key\_arn](#input\_sm\_vault\_tls\_cert\_key\_arn) | (required) The ARN of the signed TLS certificate's private key secret in AWS Secrets Manager. Must be a Secrets Manager secret ARN (`arn:<partition>:secretsmanager:<region>:<account-id>:secret:<name>`). The secret may be stored base64-encoded or as plain PEM. Secret type should be plaintext. | `string` | n/a | yes |
 | <a name="input_vault_fqdn"></a> [vault\_fqdn](#input\_vault\_fqdn) | Fully qualified domain name to use for joining peer nodes and optionally DNS | `string` | n/a | yes |
-| <a name="input_vault_seal_awskms_key_arn"></a> [vault\_seal\_awskms\_key\_arn](#input\_vault\_seal\_awskms\_key\_arn) | The KMS key ID to use for Vault auto-unseal | `string` | n/a | yes |
 | <a name="input_additional_package_names"></a> [additional\_package\_names](#input\_additional\_package\_names) | List of additional repository package names to install | `set(string)` | `[]` | no |
 | <a name="input_asg_health_check_grace_period"></a> [asg\_health\_check\_grace\_period](#input\_asg\_health\_check\_grace\_period) | The amount of time to expire before the autoscaling group terminates an unhealthy node is terminated | `string` | `600` | no |
 | <a name="input_asg_health_check_type"></a> [asg\_health\_check\_type](#input\_asg\_health\_check\_type) | Defines how autoscaling health checking is done | `string` | `"EC2"` | no |
@@ -185,8 +243,9 @@ Please note that there is no official Service Level Agreement (SLA) for support 
 | <a name="input_vault_port_cluster"></a> [vault\_port\_cluster](#input\_vault\_port\_cluster) | The port the Vault cluster port will listen on | `string` | `"8201"` | no |
 | <a name="input_vault_raft_auto_join_tag"></a> [vault\_raft\_auto\_join\_tag](#input\_vault\_raft\_auto\_join\_tag) | A map containing a single tag which will be used by Vault to join other nodes to the cluster. If left blank, the module will use the first entry in `tags` | `map(string)` | `null` | no |
 | <a name="input_vault_raft_performance_multiplier"></a> [vault\_raft\_performance\_multiplier](#input\_vault\_raft\_performance\_multiplier) | Raft performance multiplier value. Defaults to 5, which is the default Vault value. | `number` | `5` | no |
+| <a name="input_vault_seal_awskms_key_arn"></a> [vault\_seal\_awskms\_key\_arn](#input\_vault\_seal\_awskms\_key\_arn) | The KMS key ID to use for Vault auto-unseal | `string` | `null` | no |
 | <a name="input_vault_seal_awskms_region"></a> [vault\_seal\_awskms\_region](#input\_vault\_seal\_awskms\_region) | The region the KMS is in. Leave null if in the same region as everything else | `string` | `null` | no |
-| <a name="input_vault_seal_type"></a> [vault\_seal\_type](#input\_vault\_seal\_type) | The seal type to use for Vault | `string` | `"awskms"` | no |
+| <a name="input_vault_seal_type"></a> [vault\_seal\_type](#input\_vault\_seal\_type) | The seal type to use for Vault. With `shamir`, auto-unseal is disabled: every node, including nodes the Auto Scaling group creates or replaces, starts sealed and must be unsealed manually. | `string` | `"awskms"` | no |
 | <a name="input_vault_snapshots_bucket_arn"></a> [vault\_snapshots\_bucket\_arn](#input\_vault\_snapshots\_bucket\_arn) | The ARN of the S3 bucket for auto-snapshots | `string` | `null` | no |
 | <a name="input_vault_telemetry_config"></a> [vault\_telemetry\_config](#input\_vault\_telemetry\_config) | Enable telemetry for Vault | `map(string)` | `null` | no |
 | <a name="input_vault_tls_cipher_suites"></a> [vault\_tls\_cipher\_suites](#input\_vault\_tls\_cipher\_suites) | TLS 1.2 cipher suites accepted by the Vault API listener. Leave `null` to keep Vault's built-in defaults. Has no effect on TLS 1.3 connections. The CNSA 1.0 suites are `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384` and `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`. | `list(string)` | `null` | no |
@@ -208,6 +267,7 @@ Please note that there is no official Service Level Agreement (SLA) for support 
 
 | Name | Description |
 |------|-------------|
+| <a name="output_crypto_inventory"></a> [crypto\_inventory](#output\_crypto\_inventory) | Cryptographic settings and key/certificate references used by this deployment (no secret values). |
 | <a name="output_vault_cli_config"></a> [vault\_cli\_config](#output\_vault\_cli\_config) | Environment variables to configure the Vault CLI |
 | <a name="output_vault_cluster_listener_arn"></a> [vault\_cluster\_listener\_arn](#output\_vault\_cluster\_listener\_arn) | ARN of the Vault cluster port (8201) listener |
 | <a name="output_vault_cluster_target_group_arn"></a> [vault\_cluster\_target\_group\_arn](#output\_vault\_cluster\_target\_group\_arn) | ARN of the Vault cluster port (8201) target group |

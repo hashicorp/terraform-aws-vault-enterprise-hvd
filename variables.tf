@@ -73,7 +73,13 @@ variable "sm_vault_tls_cert_key_arn" {
 variable "vault_seal_awskms_key_arn" {
   type        = string
   description = "The KMS key ID to use for Vault auto-unseal"
+  default     = null
   nullable    = true
+
+  validation {
+    condition     = var.vault_seal_type != "awskms" || var.vault_seal_awskms_key_arn != null
+    error_message = "`vault_seal_awskms_key_arn` must be set when `vault_seal_type` is `awskms`."
+  }
 }
 
 variable "vault_seal_awskms_region" {
@@ -184,7 +190,7 @@ variable "vault_tls_enforce_strong_keys" {
 
 variable "vault_seal_type" {
   type        = string
-  description = "The seal type to use for Vault"
+  description = "The seal type to use for Vault. With `shamir`, auto-unseal is disabled: every node, including nodes the Auto Scaling group creates or replaces, starts sealed and must be unsealed manually."
   default     = "awskms"
 
   validation {

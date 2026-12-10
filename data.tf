@@ -9,6 +9,8 @@ data "aws_vpc" "main" {
 }
 
 data "aws_kms_key" "vault_unseal" {
+  count = var.vault_seal_type == "awskms" ? 1 : 0
+
   key_id = var.vault_seal_awskms_key_arn
 }
 
