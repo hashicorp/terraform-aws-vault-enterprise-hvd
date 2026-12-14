@@ -230,7 +230,8 @@ function retrieve_certs_from_awssm {
   fi
 
   log "INFO" "Retrieving value of secret '$SECRET_ARN' from AWS Secrets Manager."
-  # Stream the secret to a root-only file so its value never sits in a shell variable.
+  # Stream the secret to an owner-only (umask 077) file so its value never sits in a shell variable.
+  # Ownership moves to the Vault user below.
   (
     umask 077
     aws secretsmanager get-secret-value --region "$AWS_REGION" --secret-id "$SECRET_ARN" \
