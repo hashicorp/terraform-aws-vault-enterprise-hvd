@@ -28,26 +28,46 @@ variable "vault_fqdn" {
 #------------------------------------------------------------------------------
 variable "sm_vault_license_arn" {
   type        = string
-  description = "The ARN of the license secret in AWS Secrets Manager"
+  description = "The ARN of the license secret in AWS Secrets Manager. Must be a Secrets Manager secret ARN (`arn:<partition>:secretsmanager:<region>:<account-id>:secret:<name>`)."
   nullable    = false
+
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+$", var.sm_vault_license_arn))
+    error_message = "Value must be an AWS Secrets Manager secret ARN, not the secret value."
+  }
 }
 
 variable "sm_vault_tls_ca_bundle" {
   type        = string
-  description = "(required) The ARN of the CA bundle secret in AWS Secrets Manager, Secret should be stored as a base64-encoded string. Secret type should be plaintext."
+  description = "(required) The ARN of the CA bundle secret in AWS Secrets Manager. Must be a Secrets Manager secret ARN (`arn:<partition>:secretsmanager:<region>:<account-id>:secret:<name>`). The secret may be stored base64-encoded or as plain PEM. Secret type should be plaintext."
   nullable    = true
+
+  validation {
+    condition     = var.sm_vault_tls_ca_bundle == null ? true : can(regex("^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+$", var.sm_vault_tls_ca_bundle))
+    error_message = "Value must be null or an AWS Secrets Manager secret ARN, not the secret value."
+  }
 }
 
 variable "sm_vault_tls_cert_arn" {
   type        = string
-  description = "(required) The ARN of the signed TLS certificate secret in AWS Secrets Manager, Secret should be stored as a base64-encoded string. Secret type should be plaintext."
+  description = "(required) The ARN of the signed TLS certificate secret in AWS Secrets Manager. Must be a Secrets Manager secret ARN (`arn:<partition>:secretsmanager:<region>:<account-id>:secret:<name>`). The secret may be stored base64-encoded or as plain PEM. Secret type should be plaintext."
   nullable    = false
+
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+$", var.sm_vault_tls_cert_arn))
+    error_message = "Value must be an AWS Secrets Manager secret ARN, not the secret value."
+  }
 }
 
 variable "sm_vault_tls_cert_key_arn" {
   type        = string
-  description = "(required) The ARN of the signed TLS certificate's private key secret in AWS Secrets Manager, Secret should be stored as a base64-encoded string. Secret type should be plaintext."
+  description = "(required) The ARN of the signed TLS certificate's private key secret in AWS Secrets Manager. Must be a Secrets Manager secret ARN (`arn:<partition>:secretsmanager:<region>:<account-id>:secret:<name>`). The secret may be stored base64-encoded or as plain PEM. Secret type should be plaintext."
   nullable    = false
+
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+$", var.sm_vault_tls_cert_key_arn))
+    error_message = "Value must be an AWS Secrets Manager secret ARN, not the secret value."
+  }
 }
 
 variable "vault_seal_awskms_key_arn" {
