@@ -159,6 +159,29 @@ variable "vault_tls_require_and_verify_client_cert" {
   default     = false
 }
 
+variable "vault_tls_min_version" {
+  type        = string
+  description = "Minimum TLS version accepted by the Vault API listener. Valid values are `tls12` and `tls13`. Leave `null` to keep Vault's built-in default. `tls13` is required for hybrid post-quantum key exchange."
+  default     = null
+
+  validation {
+    condition     = var.vault_tls_min_version == null ? true : contains(["tls12", "tls13"], var.vault_tls_min_version)
+    error_message = "Value must be null, `tls12` or `tls13`."
+  }
+}
+
+variable "vault_tls_cipher_suites" {
+  type        = list(string)
+  description = "TLS 1.2 cipher suites accepted by the Vault API listener. Leave `null` to keep Vault's built-in defaults. Has no effect on TLS 1.3 connections. The CNSA 1.0 suites are `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384` and `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`."
+  default     = null
+}
+
+variable "vault_tls_enforce_strong_keys" {
+  type        = bool
+  description = "Stop the startup script before Vault starts when the TLS certificate, its chain or the CA bundle uses an algorithm below CNSA 1.0 (RSA keys under 3072 bits, EC curves other than P-384 or P-521, Ed25519 or Ed448 keys, SHA-1 or MD5 signatures), or when the private key does not match the certificate. When `false`, these findings are logged as warnings only."
+  default     = false
+}
+
 variable "vault_seal_type" {
   type        = string
   description = "The seal type to use for Vault"
